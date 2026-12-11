@@ -61,6 +61,8 @@ public class MainActivity extends Activity {
 
     private ImageView preview;
     private TextView hint, totalView, macroView, itemsView, tipView, dayView, logView;
+    private TextView normView, statusView, planView;
+    private ProgressBar dayBar;
     private LinearLayout resultBox;
     private Button analyzeBtn, addBtn;
     private ProgressBar progress;
@@ -87,6 +89,7 @@ public class MainActivity extends Activity {
         buildUi();
         renderDay();
         if (prefs.getString("key", "").isEmpty()) askKey();
+        else if (prefs.getInt("weight", 0) == 0) askProfile();
     }
 
     @Override
@@ -146,9 +149,14 @@ public class MainActivity extends Activity {
         TextView title = text(30, INK, true);
         title.setText("Kaloriya kamerasi");
         head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button person = button("👤", Color.WHITE, INK);
+        person.setOnClickListener(v -> askProfile());
+        head.addView(person, new LinearLayout.LayoutParams(dp(52), dp(52)));
         Button gear = button("⚙", Color.WHITE, INK);
         gear.setOnClickListener(v -> askKey());
-        head.addView(gear, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(52), dp(52));
+        gp.leftMargin = dp(8);
+        head.addView(gear, gp);
         root.addView(head);
 
         TextView sub = text(15, MUTED, false);
@@ -214,8 +222,31 @@ public class MainActivity extends Activity {
         resultBox.addView(addBtn, lp(12));
         root.addView(resultBox, lp(18));
 
-        dayView = text(20, INK, true);
-        root.addView(dayView, lp(24));
+        // daily norm panel
+        LinearLayout normBox = new LinearLayout(this);
+        normBox.setOrientation(LinearLayout.VERTICAL);
+        normBox.setBackground(round(Color.WHITE, 18));
+        normBox.setPadding(dp(16), dp(14), dp(16), dp(14));
+        normView = text(15, MUTED, false);
+        normBox.addView(normView);
+        dayView = text(26, INK, true);
+        normBox.addView(dayView, lp(4));
+        dayBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        dayBar.setMax(100);
+        normBox.addView(dayBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(14)) {{ topMargin = dp(8); }});
+        statusView = text(16, GREEN, true);
+        normBox.addView(statusView, lp(8));
+        planView = text(14, MUTED, false);
+        planView.setLineSpacing(0, 1.2f);
+        normBox.addView(planView, lp(8));
+        Button editProfile = button("👤 Ma'lumotlarimni o'zgartirish", BG, INK);
+        editProfile.setOnClickListener(v -> askProfile());
+        normBox.addView(editProfile, lp(10));
+        root.addView(normBox, lp(24));
+
+        TextView logTitle = text(18, INK, true);
+        logTitle.setText("Bugun yeganlarim");
+        root.addView(logTitle, lp(18));
         logView = text(15, INK, false);
         logView.setLineSpacing(0, 1.3f);
         root.addView(logView, lp(6));
@@ -259,6 +290,7 @@ public class MainActivity extends Activity {
                     .putString("key", key.getText().toString().trim())
                     .putString("model", m.isEmpty() ? DEFAULT_MODEL : m)
                     .apply();
+                if (prefs.getInt("weight", 0) == 0) askProfile();
             })
             .setNegativeButton("Bekor", null)
             .show();
@@ -490,11 +522,144 @@ public class MainActivity extends Activity {
                 sb.append(o.optString("time")).append("  ").append(o.optString("name"))
                   .append(" — ").append(o.optInt("kcal")).append(" kkal\n");
             }
-            dayView.setText("Bugun: " + total + " kkal");
             logView.setText(log.length() == 0 ? "Bugun hali hech narsa qo'shilmagan." : sb.toString().trim());
+            renderNorm(total);
         } catch (Exception e) {
-            dayView.setText("Bugun: 0 kkal");
+            renderNorm(0);
         }
+    }
+
+    // ---------- profile & daily norm ----------
+    private static final String[] ACT_NAMES = {
+        "Kam harakat (o'tirib ishlash)",
+        "Yengil (haftada 1–3 marta sport)",
+        "O'rtacha (haftada 3–5 marta sport)",
+        "Faol (har kuni sport / og'ir ish)"
+    };
+    private static final double[] ACT_K = {1.2, 1.375, 1.55, 1.725};
+
+    /** returns {norm, tdee} or null if profile is empty */
+    private int[] computeNorm() {
+        int age = prefs.getInt("age", 0), w = prefs.getInt("weight", 0), h = prefs.getInt("height", 0);
+        if (age == 0 || w == 0 || h == 0) return null;
+        boolean male = prefs.getBoolean("male", true);
+        int act = Math.max(0, Math.min(3, prefs.getInt("act", 0)));
+        double bmr = 10 * w + 6.25 * h - 5 * age + (male ? 5 : -161);
+        int tdee = (int) Math.round(bmr * ACT_K[act]);
+        int norm = tdee;
+        if (prefs.getInt("loss", 0) > 0) {
+            norm = Math.max(tdee - 500, male ? 1500 : 1200);
+            if (norm > tdee) norm = tdee;
+        }
+        return new int[]{norm, tdee};
+    }
+
+    private void renderNorm(int eaten) {
+        int[] n = computeNorm();
+        if (n == null) {
+            normView.setText("Kunlik me'yor hali hisoblanmagan");
+            dayView.setText("Bugun: " + eaten + " kkal");
+            dayBar.setProgress(0);
+            statusView.setText("👤 tugmasini bosib yosh, vazn va bo'yingizni kiriting.");
+            statusView.setTextColor(MUTED);
+            planView.setText("");
+            return;
+        }
+        int norm = n[0], tdee = n[1];
+        int w = prefs.getInt("weight", 0), loss = prefs.getInt("loss", 0);
+        normView.setText("Kunlik me'yoringiz: " + norm + " kkal");
+        dayView.setText(eaten + " / " + norm + " kkal");
+        dayBar.setProgress(Math.min(100, Math.round(eaten * 100f / norm)));
+        if (eaten <= norm) {
+            statusView.setTextColor(GREEN);
+            statusView.setText("✅ Yana " + (norm - eaten) + " kkal yeyishingiz mumkin");
+        } else {
+            int over = eaten - norm;
+            double perMin = 3.5 * 3.5 * w / 200.0;   // piyoda tez yurish, kkal/daqiqa
+            int walk = (int) Math.ceil(over / Math.max(1, perMin));
+            statusView.setTextColor(RED);
+            statusView.setText("⚠️ Me'yordan " + over + " kkal oshib ketdi.\n" +
+                "Shuni yo'qotish uchun ~" + walk + " daqiqa tez piyoda yuring.");
+        }
+        StringBuilder p = new StringBuilder();
+        p.append("Vazningizni ushlab turish uchun: ").append(tdee).append(" kkal/kun.");
+        if (loss > 0) {
+            int deficit = Math.max(1, tdee - norm);
+            int weeks = (int) Math.ceil(loss * 7700.0 / deficit / 7.0);
+            p.append("\nMaqsad: ").append(loss).append(" kg tashlash → ")
+             .append(w).append(" kg dan ").append(w - loss).append(" kg gacha.")
+             .append("\nHar kuni me'yorda yesangiz, taxminan ").append(weeks)
+             .append(" haftada (~").append(Math.round(weeks / 4.3f)).append(" oy) erishasiz.")
+             .append("\nHaftasiga ~0.5 kg tashlash — xavfsiz sur'at.");
+        }
+        planView.setText(p.toString());
+    }
+
+    private EditText numField(String hint, int value) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        if (value > 0) e.setText(String.valueOf(value));
+        return e;
+    }
+
+    private void askProfile() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+
+        android.widget.RadioGroup sex = new android.widget.RadioGroup(this);
+        sex.setOrientation(LinearLayout.HORIZONTAL);
+        android.widget.RadioButton m = new android.widget.RadioButton(this);
+        m.setText("Erkak"); m.setId(View.generateViewId());
+        android.widget.RadioButton f = new android.widget.RadioButton(this);
+        f.setText("Ayol"); f.setId(View.generateViewId());
+        sex.addView(m); sex.addView(f);
+        sex.check(prefs.getBoolean("male", true) ? m.getId() : f.getId());
+        box.addView(sex);
+
+        EditText age = numField("Yosh (yil)", prefs.getInt("age", 0));
+        EditText weight = numField("Vazn (kg)", prefs.getInt("weight", 0));
+        EditText height = numField("Bo'y (sm), masalan 174", prefs.getInt("height", 0));
+        EditText loss = numField("Necha kg tashlamoqchisiz (0 — kerak emas)", prefs.getInt("loss", 0));
+        box.addView(age); box.addView(weight); box.addView(height); box.addView(loss);
+
+        TextView al = text(14, MUTED, false);
+        al.setText("Harakat darajasi:");
+        box.addView(al, lp(8));
+        android.widget.Spinner act = new android.widget.Spinner(this);
+        android.widget.ArrayAdapter<String> ad = new android.widget.ArrayAdapter<>(
+            this, android.R.layout.simple_spinner_dropdown_item, ACT_NAMES);
+        act.setAdapter(ad);
+        act.setSelection(Math.max(0, Math.min(3, prefs.getInt("act", 0))));
+        box.addView(act);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Ma'lumotlarim")
+            .setView(sv)
+            .setPositiveButton("Saqlash", (d, w) -> {
+                int a = parse(age), wt = parse(weight), ht = parse(height), ls = parse(loss);
+                if (a < 10 || a > 100 || wt < 30 || wt > 300 || ht < 100 || ht > 230) {
+                    toast("Yosh, vazn yoki bo'y noto'g'ri kiritildi");
+                    return;
+                }
+                if (ls < 0 || ls >= wt - 30) ls = 0;
+                prefs.edit()
+                    .putBoolean("male", sex.getCheckedRadioButtonId() == m.getId())
+                    .putInt("age", a).putInt("weight", wt).putInt("height", ht)
+                    .putInt("loss", ls).putInt("act", act.getSelectedItemPosition())
+                    .apply();
+                renderDay();
+            })
+            .setNegativeButton("Bekor", null)
+            .show();
+    }
+
+    private int parse(EditText e) {
+        try { return Integer.parseInt(e.getText().toString().trim()); } catch (Exception ex) { return 0; }
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
